@@ -3,6 +3,74 @@ import Booking from "@/models/Booking";
 import Room from "@/models/Room";
 import { requireAuth } from "@/lib/auth";
 
+// Convert YYYY-MM-DD into a validated UTC date
+function parseDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
+    return null;
+  }
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+
+  if (date.toISOString().slice(0, 10) !== value) {
+    return null;
+  }
+
+  return date;
+}
+
+// Format UTC date as YYYY-MM-DD
+function formatDate(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+// Get every night in a date range (checkout is exclusive)
+function getDates(start, end) {
+  const dates = [];
+
+  for (
+    let current = new Date(start);
+    current < end;
+    current.setUTCDate(current.getUTCDate() + 1)
+  ) {
+    dates.push(new Date(current));
+  }
+
+  return dates;
+}
+
+// Calculate occupancy independently for each night
+function calculateDailyAvailability(dates, totalRooms, bookings) {
+  return dates.map((date) => {
+    const nextDate = new Date(date);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+
+    const bookedRooms = bookings.reduce((sum, booking) => {
+      const bookingCheckIn = new Date(booking.checkIn);
+      const bookingCheckOut = new Date(booking.checkOut);
+
+      const overlaps = bookingCheckIn < nextDate && bookingCheckOut > date;
+
+      return overlaps
+        ? sum + Math.max(0, Number(booking.roomsNeeded) || 0)
+        : sum;
+    }, 0);
+
+    const availableRooms = Math.max(0, totalRooms - bookedRooms);
+
+    const occupancyRate =
+      totalRooms > 0 ? Math.round((bookedRooms / totalRooms) * 100) : 0;
+
+    return {
+      date: formatDate(date),
+      totalRooms,
+      bookedRooms,
+      availableRooms,
+      occupancyRate,
+      isAvailable: availableRooms > 0,
+    };
+  });
+}
+
 export async function GET(request) {
   try {
     // Admin authentication
@@ -22,50 +90,109 @@ export async function GET(request) {
 
     const checkInParam = searchParams.get("checkIn");
     const checkOutParam = searchParams.get("checkOut");
+    const monthParam = searchParams.get("month");
+    const dateParam = searchParams.get("date");
 
-    if (!checkInParam || !checkOutParam) {
-      return Response.json(
-        {
-          success: false,
-          message: "Check-in and check-out required.",
-        },
-        { status: 400 },
-      );
+    let startDate;
+    let endDate;
+    let mode;
+
+    // MONTHLY CALENDAR MODE
+    if (monthParam) {
+      if (!/^\d{4}-\d{2}$/.test(monthParam)) {
+        return Response.json(
+          {
+            success: false,
+            message: "Invalid month format. Use YYYY-MM.",
+          },
+          { status: 400 },
+        );
+      }
+
+      const [year, month] = monthParam.split("-").map(Number);
+
+      startDate = new Date(Date.UTC(year, month - 1, 1));
+      endDate = new Date(Date.UTC(year, month, 1));
+
+      if (
+        startDate.getUTCFullYear() !== year ||
+        startDate.getUTCMonth() !== month - 1
+      ) {
+        return Response.json(
+          {
+            success: false,
+            message: "Invalid calendar month.",
+          },
+          { status: 400 },
+        );
+      }
+
+      mode = "calendar";
     }
 
-    // Validate date format
-    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    // SELECTED DATE MODE
+    else if (dateParam) {
+      startDate = parseDate(dateParam);
 
-    if (!datePattern.test(checkInParam) || !datePattern.test(checkOutParam)) {
-      return Response.json(
-        {
-          success: false,
-          message: "Invalid date format. Use YYYY-MM-DD.",
-        },
-        { status: 400 },
-      );
+      if (!startDate) {
+        return Response.json(
+          {
+            success: false,
+            message: "Invalid date. Use YYYY-MM-DD.",
+          },
+          { status: 400 },
+        );
+      }
+
+      endDate = new Date(startDate);
+      endDate.setUTCDate(endDate.getUTCDate() + 1);
+
+      mode = "date";
     }
 
-    const checkIn = new Date(`${checkInParam}T00:00:00.000Z`);
-    const checkOut = new Date(`${checkOutParam}T00:00:00.000Z`);
+    // EXISTING DATE-RANGE MODE
+    else {
+      if (!checkInParam || !checkOutParam) {
+        return Response.json(
+          {
+            success: false,
+            message: "Check-in and check-out required.",
+          },
+          { status: 400 },
+        );
+      }
 
-    if (
-      checkIn.toISOString().slice(0, 10) !== checkInParam ||
-      checkOut.toISOString().slice(0, 10) !== checkOutParam ||
-      checkOut <= checkIn
-    ) {
-      return Response.json(
-        {
-          success: false,
-          message: "Check-out date must be after check-in date.",
-        },
-        { status: 400 },
-      );
+      startDate = parseDate(checkInParam);
+      endDate = parseDate(checkOutParam);
+
+      if (!startDate || !endDate || endDate <= startDate) {
+        return Response.json(
+          {
+            success: false,
+            message: "Invalid dates. Check-out must be after check-in.",
+          },
+          { status: 400 },
+        );
+      }
+
+      const days = getDates(startDate, endDate);
+
+      if (days.length > 366) {
+        return Response.json(
+          {
+            success: false,
+            message: "Date range cannot exceed 366 nights.",
+          },
+          { status: 400 },
+        );
+      }
+
+      mode = "range";
     }
 
     await connectDB();
 
-    // Get physical room inventory
+    // Get total physical room inventory
     const roomInventory = await Room.find({
       available: true,
     })
@@ -88,27 +215,76 @@ export async function GET(request) {
       );
     }
 
-    // Find overlapping active bookings
+    // Fetch bookings overlapping the requested period
     const bookings = await Booking.find({
       bookingStatus: {
         $in: ["pending", "confirmed"],
       },
       checkIn: {
-        $lt: checkOut,
+        $lt: endDate,
       },
       checkOut: {
-        $gt: checkIn,
+        $gt: startDate,
       },
     })
-      .select("roomsNeeded")
+      .select(
+        mode === "date"
+          ? "bookingId guestName guestEmail guestPhone checkIn checkOut roomsNeeded guests totalAmount bookingStatus paymentStatus paymentMethod createdAt"
+          : "checkIn checkOut roomsNeeded",
+      )
+      .sort({ checkIn: 1 })
       .lean();
 
-    // Calculate booked rooms
-    const bookedRooms = bookings.reduce((sum, booking) => {
-      const count = Number(booking.roomsNeeded);
+    // Calculate occupancy separately for every night
+    const dates = getDates(startDate, endDate);
 
-      return sum + (Number.isSafeInteger(count) && count > 0 ? count : 0);
-    }, 0);
+    const dailyAvailability = calculateDailyAvailability(
+      dates,
+      totalRooms,
+      bookings,
+    );
+
+    // MONTHLY CALENDAR RESPONSE
+    if (mode === "calendar") {
+      return Response.json({
+        success: true,
+        mode: "calendar",
+        month: monthParam,
+        totalRooms,
+        dailyAvailability,
+      });
+    }
+
+    // SELECTED DATE RESPONSE WITH BOOKING DETAILS
+    if (mode === "date") {
+      return Response.json({
+        success: true,
+        mode: "date",
+        selectedDate: dateParam,
+        availability: dailyAvailability[0],
+        totalBookings: bookings.length,
+        bookings: bookings.map((booking) => ({
+          bookingId: booking.bookingId,
+          guestName: booking.guestName,
+          guestEmail: booking.guestEmail,
+          guestPhone: booking.guestPhone,
+          checkIn: booking.checkIn,
+          checkOut: booking.checkOut,
+          roomsNeeded: booking.roomsNeeded,
+          guests: booking.guests,
+          totalAmount: booking.totalAmount,
+          bookingStatus: booking.bookingStatus,
+          paymentStatus: booking.paymentStatus,
+          paymentMethod: booking.paymentMethod,
+          createdAt: booking.createdAt,
+        })),
+      });
+    }
+
+    // EXISTING DATE-RANGE RESPONSE
+    const bookedRooms = Math.max(
+      ...dailyAvailability.map((day) => day.bookedRooms),
+    );
 
     const availableRooms = Math.max(0, totalRooms - bookedRooms);
 
@@ -127,6 +303,7 @@ export async function GET(request) {
         occupancyRate,
         isAvailable: availableRooms > 0,
       },
+      dailyAvailability,
     });
   } catch (error) {
     console.error("Availability API error:", error);

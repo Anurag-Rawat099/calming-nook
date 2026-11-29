@@ -87,69 +87,69 @@ export default function BookingForm() {
 
   /* ---------------- SUBMIT ---------------- */
 
-const handleSubmit = async (e) => {
-  e.preventDefault();
+  const handleSubmit = async (e) => {
+    e.preventDefault();
 
-  if (
-    !formData.guestName ||
-    !formData.phone ||
-    !formData.checkin ||
-    !formData.checkout
-  ) {
-    alert("Please fill all required fields.");
-    return;
-  }
-
-  if (bookingSummary.nights <= 0) {
-    alert("Check-out date must be after Check-in.");
-    return;
-  }
-
-  if (!availability.isAvailable) {
-    alert("Sorry! No rooms are available for these dates.");
-    return;
-  }
-
-  if (formData.roomsNeeded > availability.availableRooms) {
-    alert(
-      `Only ${availability.availableRooms} rooms are available for selected dates.`
-    );
-    return;
-  }
-
-  try {
-    setLoading(true);
-
-    // Save booking in MongoDB
-    const response = await fetch("/api/bookings", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        name: formData.guestName,
-        email: formData.email,
-        phone: formData.phone,
-
-        roomsNeeded: formData.roomsNeeded,
-        guests: formData.guests,
-
-        checkin: formData.checkin,
-        checkout: formData.checkout,
-
-        message: formData.specialRequest,
-      }),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok || !data.success) {
-      alert(data.message || "Booking failed.");
+    if (
+      !formData.guestName ||
+      !formData.phone ||
+      !formData.checkin ||
+      !formData.checkout
+    ) {
+      alert("Please fill all required fields.");
       return;
     }
 
-    // WhatsApp message
-    const message = `
+    if (bookingSummary.nights <= 0) {
+      alert("Check-out date must be after Check-in.");
+      return;
+    }
+
+    if (!availability.isAvailable) {
+      alert("Sorry! No rooms are available for these dates.");
+      return;
+    }
+
+    if (formData.roomsNeeded > availability.availableRooms) {
+      alert(
+        `Only ${availability.availableRooms} rooms are available for selected dates.`
+      );
+      return;
+    }
+
+    try {
+      setLoading(true);
+
+      // Save booking in MongoDB
+      const response = await fetch("/api/bookings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: formData.guestName,
+          email: formData.email,
+          phone: formData.phone,
+
+          roomsNeeded: formData.roomsNeeded,
+          guests: formData.guests,
+
+          checkin: formData.checkin,
+          checkout: formData.checkout,
+
+          message: formData.specialRequest,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        alert(data.message || "Booking failed.");
+        return;
+      }
+
+      // WhatsApp message
+      const message = `
 🏡 CALMING NOOK BOOKING REQUEST
 
 ━━━━━━━━━━━━━━━━━━
@@ -194,42 +194,42 @@ Booking ID: ${data.booking.bookingId}
 Booking submitted from Calming Nook Website.
 `;
 
-    const whatsappNumber = "919557803336";
+      const whatsappNumber = "919557803336";
 
-    window.open(
-      `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`,
-      "_blank"
-    );
+      window.open(
+        `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`,
+        "_blank"
+      );
 
-    alert(
-      `Booking request submitted successfully!\nBooking ID: ${data.booking.bookingId}`
-    );
+      alert(
+        `Booking request submitted successfully!\nBooking ID: ${data.booking.bookingId}`
+      );
 
-    // Reset form
-    setFormData({
-      guestName: "",
-      email: "",
-      phone: "",
-      roomsNeeded: 1,
-      guests: 2,
-      checkin: "",
-      checkout: "",
-      specialRequest: "",
-    });
+      // Reset form
+      setFormData({
+        guestName: "",
+        email: "",
+        phone: "",
+        roomsNeeded: 1,
+        guests: 2,
+        checkin: "",
+        checkout: "",
+        specialRequest: "",
+      });
 
-    setAvailability({
-      checking: false,
-      availableRooms: 0,
-      isAvailable: true,
-    });
-  } catch (error) {
-    console.error("Booking error:", error);
+      setAvailability({
+        checking: false,
+        availableRooms: 0,
+        isAvailable: true,
+      });
+    } catch (error) {
+      console.error("Booking error:", error);
 
-    alert("Booking failed. Please try again.");
-  } finally {
-    setLoading(false);
-  }
-};
+      alert("Booking failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!formData.checkin || !formData.checkout) return;
@@ -247,11 +247,11 @@ Booking submitted from Calming Nook Website.
 
         const data = await res.json();
 
-        if (data.success) {
+        if (data.success && data.availability) {
           setAvailability({
             checking: false,
-            availableRooms: data.availableRooms,
-            isAvailable: data.isAvailable,
+            availableRooms: data.availability.availableRooms,
+            isAvailable: data.availability.isAvailable,
           });
         }
       } catch (error) {
@@ -365,6 +365,7 @@ Booking submitted from Calming Nook Website.
               name="email"
               value={formData.email}
               onChange={handleChange}
+              required
             />
 
             {/* ROOMS + GUESTS */}

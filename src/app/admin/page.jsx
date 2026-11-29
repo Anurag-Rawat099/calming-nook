@@ -47,6 +47,21 @@ export default function AdminDashboard() {
   const [availability, setAvailability] = useState(null);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(
+      now.getMonth() + 1
+    ).padStart(2, "0")}`;
+  });
+
+  const [calendarData, setCalendarData] = useState([]);
+  const [calendarTotalRooms, setCalendarTotalRooms] = useState(0);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [calendarError, setCalendarError] = useState("");
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState("");
+  const [selectedDateBookings, setSelectedDateBookings] = useState([]);
+  const [selectedDateLoading, setSelectedDateLoading] = useState(false);
+  const [selectedDateError, setSelectedDateError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -89,6 +104,54 @@ export default function AdminDashboard() {
       active = false;
     };
   }, []);
+  useEffect(() => {
+    let active = true;
+
+    async function loadCalendar() {
+      try {
+        setCalendarLoading(true);
+        setCalendarError("");
+
+        const response = await fetch(
+          `/api/availability?month=${calendarMonth}`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.message || "Unable to load availability calendar."
+          );
+        }
+
+        if (active) {
+          setCalendarData(data.dailyAvailability || []);
+          setCalendarTotalRooms(data.totalRooms || 0);
+          setSelectedCalendarDate("");
+        }
+      } catch (err) {
+        if (active) {
+          setCalendarError(err.message);
+          setCalendarData([]);
+        }
+      } finally {
+        if (active) {
+          setCalendarLoading(false);
+        }
+      }
+    }
+
+    loadCalendar();
+
+    return () => {
+      active = false;
+    };
+  }, [calendarMonth]);
   const checkRoomAvailability = async () => {
     if (!checkIn || !checkOut) {
       setAvailabilityError("Please select both dates.");
@@ -167,6 +230,109 @@ export default function AdminDashboard() {
       description: "Rooms available today",
     },
   ];
+  // Calendar date calculations
+  const [calendarYear, calendarMonthNumber] =
+    calendarMonth.split("-").map(Number);
+
+  const daysInMonth = new Date(
+    Date.UTC(calendarYear, calendarMonthNumber, 0)
+  ).getUTCDate();
+
+  const firstDayOffset =
+    (new Date(
+      Date.UTC(calendarYear, calendarMonthNumber - 1, 1)
+    ).getUTCDay() + 6) % 7;
+
+  const calendarCells = [
+    ...Array(firstDayOffset).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, index) => {
+      const day = index + 1;
+
+      return {
+        day,
+        date: `${calendarMonth}-${String(day).padStart(2, "0")}`,
+      };
+    }),
+  ];
+
+  const selectedDayData = calendarData.find(
+    (item) => item.date === selectedCalendarDate
+  );
+
+  const calendarMonthLabel = new Date(
+    Date.UTC(calendarYear, calendarMonthNumber - 1, 1)
+  ).toLocaleDateString("en-IN", {
+    month: "long",
+    year: "numeric",
+  });
+
+  const changeCalendarMonth = (direction) => {
+    const date = new Date(
+      Date.UTC(calendarYear, calendarMonthNumber - 1 + direction, 1)
+    );
+
+    setCalendarMonth(
+      `${date.getUTCFullYear()}-${String(
+        date.getUTCMonth() + 1
+      ).padStart(2, "0")}`
+    );
+  };
+
+  useEffect(() => {
+    if (!selectedCalendarDate) {
+      setSelectedDateBookings([]);
+      setSelectedDateError("");
+      setSelectedDateLoading(false);
+      return;
+    }
+
+    let active = true;
+
+    async function loadSelectedDateBookings() {
+      try {
+        setSelectedDateLoading(true);
+        setSelectedDateError("");
+        setSelectedDateBookings([]);
+
+        const response = await fetch(
+          `/api/availability?date=${selectedCalendarDate}`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.message || "Unable to load booking details."
+          );
+        }
+
+        if (active) {
+          setSelectedDateBookings(data.bookings || []);
+        }
+      } catch (err) {
+        if (active) {
+          setSelectedDateError(
+            err.message || "Something went wrong."
+          );
+        }
+      } finally {
+        if (active) {
+          setSelectedDateLoading(false);
+        }
+      }
+    }
+
+    loadSelectedDateBookings();
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCalendarDate]);
 
   return (
     <div className="text-black">
@@ -414,8 +580,8 @@ export default function AdminDashboard() {
               {/* Availability Status */}
               <div
                 className={`mt-5 p-4 rounded-lg border ${availability.availableRooms > 0
-                    ? "bg-green-50 border-green-200 text-green-700"
-                    : "bg-red-50 border-red-200 text-red-700"
+                  ? "bg-green-50 border-green-200 text-green-700"
+                  : "bg-red-50 border-red-200 text-red-700"
                   }`}
               >
                 <p className="font-semibold">
@@ -429,6 +595,334 @@ export default function AdminDashboard() {
           )}
 
         </div>
+
+        {/* Monthly Room Availability Calendar */}
+        <div className="bg-white p-5 sm:p-7 rounded-xl border border-black/5 shadow-sm mt-8">
+
+          {/* Heading */}
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-7">
+            <div>
+              <p className="uppercase tracking-[4px] text-[var(--primary)] text-xs">
+                Room Management
+              </p>
+
+              <h2 className="text-2xl font-bold mt-2">
+                Monthly Availability Calendar
+              </h2>
+
+              <p className="text-sm text-black/50 mt-2">
+                View room occupancy for each day.
+              </p>
+            </div>
+
+            <div className="text-sm bg-[#faf7f2] px-4 py-2 rounded-lg">
+              Total Rooms: <strong>{calendarTotalRooms}</strong>
+            </div>
+          </div>
+
+          {/* Month Navigation */}
+          <div className="flex items-center justify-between mb-6">
+            <button
+              type="button"
+              onClick={() => changeCalendarMonth(-1)}
+              disabled={calendarLoading}
+              className="p-3 rounded-lg border border-black/10 hover:bg-[#faf7f2] disabled:opacity-50"
+              aria-label="Previous month"
+            >
+              ←
+            </button>
+
+            <h3 className="text-lg sm:text-xl font-bold">
+              {calendarMonthLabel}
+            </h3>
+
+            <button
+              type="button"
+              onClick={() => changeCalendarMonth(1)}
+              disabled={calendarLoading}
+              className="p-3 rounded-lg border border-black/10 hover:bg-[#faf7f2] disabled:opacity-50"
+              aria-label="Next month"
+            >
+              →
+            </button>
+          </div>
+
+          {/* Calendar Legend */}
+          <div className="flex flex-wrap gap-4 mb-5 text-xs sm:text-sm">
+
+            <span className="flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full bg-green-500" />
+              Available
+            </span>
+
+            <span className="flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full bg-amber-400" />
+              Limited
+            </span>
+
+            <span className="flex items-center gap-2">
+              <span className="w-3 h-3 rounded-full bg-red-500" />
+              Fully Booked
+            </span>
+
+          </div>
+
+          {/* Calendar */}
+          {calendarLoading ? (
+            <div className="py-12 text-center text-black/50">
+              Loading calendar availability...
+            </div>
+          ) : calendarError ? (
+            <div className="p-4 bg-red-50 text-red-700 rounded-lg">
+              {calendarError}
+            </div>
+          ) : (
+            <div>
+
+              {/* Week Days */}
+              <div className="grid grid-cols-7 gap-1 sm:gap-2 mb-2">
+                {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
+                  (day) => (
+                    <div
+                      key={day}
+                      className="text-center text-xs sm:text-sm font-semibold text-black/50 py-2"
+                    >
+                      {day}
+                    </div>
+                  )
+                )}
+              </div>
+
+              {/* Calendar Dates */}
+              <div className="grid grid-cols-7 gap-1 sm:gap-2">
+
+                {calendarCells.map((cell, index) => {
+                  if (!cell) {
+                    return (
+                      <div key={`empty-${index}`} />
+                    );
+                  }
+
+                  const dayData = calendarData.find(
+                    (item) => item.date === cell.date
+                  );
+
+                  const available = dayData?.availableRooms ?? 0;
+
+                  const isFullyBooked =
+                    dayData && available === 0;
+
+                  const isLimited =
+                    dayData &&
+                    available > 0 &&
+                    available <= Math.ceil(calendarTotalRooms / 2);
+
+                  const colorClass = !dayData
+                    ? "bg-gray-100"
+                    : isFullyBooked
+                      ? "bg-red-50 border-red-200 text-red-700"
+                      : isLimited
+                        ? "bg-amber-50 border-amber-200 text-amber-700"
+                        : "bg-green-50 border-green-200 text-green-700";
+
+                  const isSelected =
+                    selectedCalendarDate === cell.date;
+
+                  return (
+                    <button
+                      key={cell.date}
+                      type="button"
+                      disabled={!dayData}
+                      onClick={() =>
+                        setSelectedCalendarDate(cell.date)
+                      }
+                      className={`min-w-0 min-h-[75px] sm:min-h-[95px] p-1 sm:p-3 rounded-lg border text-left transition-all hover:shadow-sm disabled:cursor-not-allowed ${colorClass} ${isSelected
+                        ? "ring-2 ring-[var(--primary)]"
+                        : "border-transparent"
+                        }`}
+                    >
+
+                      <span className="text-xs sm:text-sm font-bold">
+                        {cell.day}
+                      </span>
+
+                      {dayData && (
+                        <div className="mt-2">
+                          <p className="text-[10px] sm:text-xs font-semibold">
+                            {available}/{calendarTotalRooms}
+                          </p>
+
+                          <p className="hidden sm:block text-[10px] mt-1">
+                            Available
+                          </p>
+                        </div>
+                      )}
+
+                    </button>
+                  );
+                })}
+
+              </div>
+
+              {/* Selected Date Details */}
+              {selectedDayData && (
+                <div className="mt-7 p-5 sm:p-6 bg-[#faf7f2] rounded-xl border border-black/5">
+
+                  <h3 className="text-lg font-bold">
+                    {formatDate(selectedDayData.date)}
+                  </h3>
+
+                  <p className="text-sm text-black/50 mt-1">
+                    Room occupancy details
+                  </p>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-6">
+
+                    {[
+                      {
+                        title: "Total Rooms",
+                        value: selectedDayData.totalRooms,
+                      },
+                      {
+                        title: "Booked Rooms",
+                        value: selectedDayData.bookedRooms,
+                      },
+                      {
+                        title: "Available Rooms",
+                        value: selectedDayData.availableRooms,
+                      },
+                      {
+                        title: "Occupancy",
+                        value: `${selectedDayData.occupancyRate}%`,
+                      },
+                    ].map((item) => (
+                      <div key={item.title}>
+                        <p className="text-xs text-black/50">
+                          {item.title}
+                        </p>
+
+                        <h4 className="text-xl sm:text-2xl font-bold mt-2 text-[var(--primary)]">
+                          {item.value}
+                        </h4>
+                      </div>
+                    ))}
+
+                  </div>
+
+                  <div className="mt-5 text-sm font-medium">
+                    {selectedDayData.availableRooms > 0
+                      ? `${selectedDayData.availableRooms} rooms available on this date.`
+                      : "All rooms are booked on this date."}
+                  </div>
+
+                  <div className="mt-7 pt-6 border-t border-black/10">
+                    <h4 className="text-base font-bold text-black">
+                      Booking Details
+                    </h4>
+
+                    <p className="text-sm text-black/50 mt-1">
+                      Reservations overlapping this date
+                    </p>
+
+                    {selectedDateLoading ? (
+                      <p className="text-sm text-black/50 mt-5">
+                        Loading booking details...
+                      </p>
+                    ) : selectedDateError ? (
+                      <p className="text-sm text-red-600 mt-5">
+                        {selectedDateError}
+                      </p>
+                    ) : selectedDateBookings.length === 0 ? (
+                      <div className="mt-5 p-5 bg-white rounded-xl border border-black/5">
+                        <p className="text-sm text-black/50">
+                          No bookings found for this date.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="mt-5 space-y-4">
+                        {selectedDateBookings.map((booking) => (
+                          <div
+                            key={booking._id || booking.bookingId}
+                            className="p-5 bg-white rounded-xl border border-black/5"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                              <div>
+                                <h5 className="font-bold text-black">
+                                  {booking.guestName}
+                                </h5>
+
+                                <p className="text-xs text-black/50 mt-1">
+                                  Booking ID: {booking.bookingId}
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap gap-2">
+                                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
+                                  {booking.bookingStatus}
+                                </span>
+
+                                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-600">
+                                  Payment: {booking.paymentStatus}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mt-5">
+                              <div>
+                                <p className="text-xs text-black/40">Email</p>
+                                <p className="text-sm font-medium break-all">
+                                  {booking.guestEmail || "N/A"}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-xs text-black/40">Phone</p>
+                                <p className="text-sm font-medium">
+                                  {booking.guestPhone || "N/A"}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-xs text-black/40">Stay</p>
+                                <p className="text-sm font-medium">
+                                  {formatDate(booking.checkIn)} – {formatDate(booking.checkOut)}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-xs text-black/40">Rooms</p>
+                                <p className="text-sm font-medium">
+                                  {booking.roomsNeeded}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-xs text-black/40">Guests</p>
+                                <p className="text-sm font-medium">
+                                  {booking.guests}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-xs text-black/40">Total Amount</p>
+                                <p className="text-sm font-bold text-[var(--primary)]">
+                                  {formatCurrency(booking.totalAmount || 0)}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+            </div>
+          )}
+
+        </div>
+
       </div>
 
       {/* API Errors */}
