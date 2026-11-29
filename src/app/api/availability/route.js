@@ -1,9 +1,23 @@
 import connectDB from "@/lib/mongodb";
 import Booking from "@/models/Booking";
-import Property from "@/models/Property";
+import Room from "@/models/Room";
+import { requireAuth } from "@/lib/auth";
 
 export async function GET(request) {
   try {
+    // Admin authentication
+    const auth = await requireAuth(request);
+
+    if (!auth.success) {
+      return Response.json(
+        {
+          success: false,
+          message: auth.message || "Not authenticated.",
+        },
+        { status: auth.status || 401 },
+      );
+    }
+
     const { searchParams } = new URL(request.url);
 
     const checkInParam = searchParams.get("checkIn");
@@ -19,18 +33,31 @@ export async function GET(request) {
       );
     }
 
-    const checkIn = new Date(checkInParam);
-    const checkOut = new Date(checkOutParam);
+    // Validate date format
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+    if (!datePattern.test(checkInParam) || !datePattern.test(checkOutParam)) {
+      return Response.json(
+        {
+          success: false,
+          message: "Invalid date format. Use YYYY-MM-DD.",
+        },
+        { status: 400 },
+      );
+    }
+
+    const checkIn = new Date(`${checkInParam}T00:00:00.000Z`);
+    const checkOut = new Date(`${checkOutParam}T00:00:00.000Z`);
 
     if (
-      Number.isNaN(checkIn.getTime()) ||
-      Number.isNaN(checkOut.getTime()) ||
+      checkIn.toISOString().slice(0, 10) !== checkInParam ||
+      checkOut.toISOString().slice(0, 10) !== checkOutParam ||
       checkOut <= checkIn
     ) {
       return Response.json(
         {
           success: false,
-          message: "Please provide valid check-in and check-out dates.",
+          message: "Check-out date must be after check-in date.",
         },
         { status: 400 },
       );
@@ -38,53 +65,68 @@ export async function GET(request) {
 
     await connectDB();
 
-    const property = await Property.findOne().lean();
-    console.log("Database name:", Property.db.name);
-    console.log("Collection name:", Property.collection.name);
-    console.log("Property found:", property);
+    // Get physical room inventory
+    const roomInventory = await Room.find({
+      available: true,
+    })
+      .select("totalRooms")
+      .lean();
 
-    if (
-      !property ||
-      !Number.isFinite(Number(property.totalRooms)) ||
-      Number(property.totalRooms) < 1
-    ) {
+    const totalRooms = roomInventory.reduce((total, room) => {
+      const count = Number(room.totalRooms);
+
+      return total + (Number.isSafeInteger(count) && count > 0 ? count : 0);
+    }, 0);
+
+    if (totalRooms < 1) {
       return Response.json(
         {
           success: false,
-          message:
-            "Property room inventory is not configured. Please check Website Settings.",
+          message: "No rooms are currently configured.",
         },
-        { status: 500 },
+        { status: 409 },
       );
     }
 
-    const totalRooms = Number(property.totalRooms);
-
-    // Only bookings whose stays overlap the requested dates.
-    // Check-out on the requested check-in date does not overlap.
+    // Find overlapping active bookings
     const bookings = await Booking.find({
       bookingStatus: {
         $in: ["pending", "confirmed"],
       },
-      checkIn: { $lt: checkOut },
-      checkOut: { $gt: checkIn },
+      checkIn: {
+        $lt: checkOut,
+      },
+      checkOut: {
+        $gt: checkIn,
+      },
     })
       .select("roomsNeeded")
       .lean();
 
-    const bookedRooms = bookings.reduce(
-      (sum, booking) => sum + Math.max(0, Number(booking.roomsNeeded) || 0),
-      0,
-    );
+    // Calculate booked rooms
+    const bookedRooms = bookings.reduce((sum, booking) => {
+      const count = Number(booking.roomsNeeded);
+
+      return sum + (Number.isSafeInteger(count) && count > 0 ? count : 0);
+    }, 0);
 
     const availableRooms = Math.max(0, totalRooms - bookedRooms);
 
+    const occupancyRate = Math.round((bookedRooms / totalRooms) * 100);
+
     return Response.json({
       success: true,
-      totalRooms,
-      bookedRooms,
-      availableRooms,
-      isAvailable: availableRooms > 0,
+      dates: {
+        checkIn: checkInParam,
+        checkOut: checkOutParam,
+      },
+      availability: {
+        totalRooms,
+        bookedRooms,
+        availableRooms,
+        occupancyRate,
+        isAvailable: availableRooms > 0,
+      },
     });
   } catch (error) {
     console.error("Availability API error:", error);

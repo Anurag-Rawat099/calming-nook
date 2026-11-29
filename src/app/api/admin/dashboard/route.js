@@ -1,6 +1,7 @@
 
 import connectDB from "@/lib/mongodb";
 import Booking from "@/models/Booking";
+import Room from "@/models/Room";
 import { requireAuth } from "@/lib/auth";
 
 export async function GET(request) {
@@ -20,15 +21,14 @@ export async function GET(request) {
 
     await connectDB();
 
-    // Count all bookings
+    // Booking statistics
     const totalBookings = await Booking.countDocuments();
 
-    // Count bookings awaiting confirmation
     const pendingBookings = await Booking.countDocuments({
       bookingStatus: "pending",
     });
 
-    // Calculate revenue from paid bookings only
+    // Revenue from paid bookings only
     const revenueResult = await Booking.aggregate([
       {
         $match: {
@@ -45,7 +45,70 @@ export async function GET(request) {
 
     const totalRevenue = revenueResult[0]?.total || 0;
 
-    // Fetch the five most recent bookings
+    // Total physical room inventory
+    const roomInventory = await Room.find({
+      available: true,
+    })
+      .select("totalRooms")
+      .lean();
+
+    const totalRooms = roomInventory.reduce((total, room) => {
+      const count = Number(room.totalRooms);
+
+      return total + (
+        Number.isSafeInteger(count) && count > 0 ? count : 0
+      );
+    }, 0);
+
+    // Today's date boundaries (UTC)
+    const now = new Date();
+
+    const todayStart = new Date(
+      Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      )
+    );
+
+    const tomorrowStart = new Date(
+      todayStart.getTime() + 24 * 60 * 60 * 1000
+    );
+
+    // Find bookings occupying rooms today
+    const todayBookings = await Booking.find({
+      bookingStatus: {
+        $in: ["pending", "confirmed"],
+      },
+      checkIn: {
+        $lt: tomorrowStart,
+      },
+      checkOut: {
+        $gt: todayStart,
+      },
+    })
+      .select("roomsNeeded")
+      .lean();
+
+    const occupiedRooms = todayBookings.reduce((total, booking) => {
+      const count = Number(booking.roomsNeeded);
+
+      return total + (
+        Number.isSafeInteger(count) && count > 0 ? count : 0
+      );
+    }, 0);
+
+    const availableRooms = Math.max(
+      0,
+      totalRooms - occupiedRooms
+    );
+
+    const occupancyRate =
+      totalRooms > 0
+        ? Math.round((occupiedRooms / totalRooms) * 100)
+        : 0;
+
+    // Five most recent bookings
     const recentBookings = await Booking.find()
       .sort({ createdAt: -1 })
       .limit(5)
@@ -56,11 +119,17 @@ export async function GET(request) {
 
     return Response.json({
       success: true,
+
       stats: {
         totalBookings,
         pendingBookings,
         totalRevenue,
+        totalRooms,
+        occupiedRooms,
+        availableRooms,
+        occupancyRate,
       },
+
       recentBookings,
     });
   } catch (error) {
